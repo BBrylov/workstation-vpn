@@ -81,6 +81,42 @@ check "vpn-route up: endpoint via physical gw" "ip route replace 203.0.113.10/32
 check "vpn-route up: default via tunnel" "ip route replace default dev awg186 metric 40" "$(sed -n 2p "$mock/log")"
 rm -rf "$mock"
 
+# --- vpn-switch: one server at a time (systemctl, curl, notify-send mocked)
+sw=$(mktemp -d)
+mkdir -p "$sw/bin" "$sw/cfg/workstation-vpn" "$sw/data" "$sw/state"
+printf 'SERVER_SSH=a\nSERVER_ENDPOINT=1.1.1.1:1\nVPN_NAME=awg186\nVPN_LABEL=186\n' > "$sw/cfg/workstation-vpn/site.env"
+printf 'SERVER_SSH=b\nSERVER_ENDPOINT=2.2.2.2:1\nVPN_NAME=awg157\nVPN_LABEL=157\n' > "$sw/cfg/workstation-vpn/157.env"
+cat > "$sw/bin/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+st="$SW_STATE"; unit="${@: -1}"
+case "$1" in
+    is-active) [[ -e "$st/$unit" ]] && { [[ "$2" == -q ]] || echo active; exit 0; } || { [[ "$2" == -q ]] || echo inactive; exit 3; } ;;
+    start) echo "start $unit" >> "$st/log"; touch "$st/$unit" ;;
+    stop) echo "stop $unit" >> "$st/log"; rm -f "$st/$unit" ;;
+esac
+MOCK
+printf '#!/bin/sh\necho 203.0.113.1\n' > "$sw/bin/curl"
+printf '#!/bin/sh\nexit 0\n' > "$sw/bin/notify-send"
+chmod +x "$sw/bin/"*
+vsw() { SW_STATE="$sw/state" XDG_CONFIG_HOME="$sw/cfg" XDG_DATA_HOME="$sw/data" PATH="$sw/bin:$PATH" bin/vpn-switch "$@"; }
+touch "$sw/state/awg-quick@awg186.service"
+vsw on 157 >/dev/null
+check "switch: on 157 stops 186 first" $'stop awg-quick@awg186.service\nstart awg-quick@awg157.service' "$(cat "$sw/state/log")"
+check "switch: remembers 157" "157" "$(cat "$sw/data/workstation-vpn/selected")"
+: > "$sw/state/log"
+vsw on nope >/dev/null 2>&1; check "switch: unknown name exits 2" "2" "$?"
+check "switch: unknown name stops nothing" "" "$(cat "$sw/state/log")"
+vsw off >/dev/null
+check "switch: off stops the active one" "stop awg-quick@awg157.service" "$(cat "$sw/state/log")"
+: > "$sw/state/log"; vsw toggle >/dev/null
+check "switch: toggle starts the selected one" "start awg-quick@awg157.service" "$(cat "$sw/state/log")"
+vsw off >/dev/null; rm -f "$sw/data/workstation-vpn/selected"; : > "$sw/state/log"; vsw on >/dev/null
+check "switch: no selection -> site" "start awg-quick@awg186.service" "$(cat "$sw/state/log")"
+echo gone > "$sw/data/workstation-vpn/selected"; vsw off >/dev/null; : > "$sw/state/log"; vsw on >/dev/null
+check "switch: stale selection -> site" "start awg-quick@awg186.service" "$(cat "$sw/state/log")"
+check "switch: list" $'  157\t157\tawg-quick@awg157.service\tinactive\n* site\t186\tawg-quick@awg186.service\tactive' "$(vsw list)"
+rm -rf "$sw"
+
 # --- icon label font size shrinks with label length
 check "icon: 3 chars" "6.6" "$(wv_icon_font_size 186)"
 check "icon: 4 chars" "5.2" "$(wv_icon_font_size VPN1)"

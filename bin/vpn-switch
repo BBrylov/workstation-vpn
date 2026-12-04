@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Switch the AmneziaWG tunnel: on | off | toggle | status. Other VPNs are left alone.
+# Switch the AmneziaWG tunnel to one of the configured servers; only one is up at a time.
+#   vpn-switch on [NAME]   connect to NAME (id or label; default: the last chosen), stopping any other
+#   vpn-switch off         stop whichever server is up
+#   vpn-switch toggle      off if one is up, else on (last chosen)
+#   vpn-switch status      active server and public IP
+#   vpn-switch list        id, label, unit, state; * = last chosen
+# Servers: ~/.config/workstation-vpn/<id>.env (site.env = id "site"). Other VPNs are left alone.
 # No sudo: start/stop is allowed by the polkit rule that install.sh puts in place.
 set -uo pipefail
 
@@ -8,7 +14,6 @@ for lib in "$here/../lib/common.sh" "${XDG_DATA_HOME:-$HOME/.local/share}/workst
     [[ -f "$lib" ]] && { . "$lib"; break; }
 done
 declare -F wv_load_config >/dev/null || { echo "workstation-vpn: common.sh not found" >&2; exit 1; }
-wv_load_config "${WV_CONFIG:-}" || exit 1
 
 if [[ "${LANG:-}" == ru* ]]; then
     M_ON="включён"; M_OFF="выключен"; M_IP="Внешний IP"; M_NOLINK="нет связи"
@@ -19,9 +24,32 @@ else
     M_FAIL_START="Failed to start"; M_FAIL_STOP="Failed to stop"
     M_PROBLEM="on, but something is wrong"; M_EXPECTED="expected"; M_ERROR="error"
 fi
-TITLE="VPN $VPN_LABEL"
 
-notify() { notify-send -a "$TITLE" -i "$WV_DATA_DIR/icons/vpn-$1.svg" "$2" "$3" 2>/dev/null || echo "$2: $3"; }
+mapfile -t CONFIGS < <(wv_list_configs)
+[[ ${#CONFIGS[@]} -gt 0 ]] || { echo "no servers configured in $WV_CONFIG_DIR" >&2; exit 1; }
+
+unit_of() { (wv_load_config "$1" >/dev/null && echo "$WV_UNIT"); }
+
+# Config of the last chosen server; site.env (or the first one) when unset or gone.
+selected_config() {
+    local id f
+    id=$(cat "$WV_SELECTED" 2>/dev/null) || id=""
+    f=$(wv_config_path "${id:-site}")
+    [[ -n "$id" && -f "$f" ]] && { echo "$f"; return; }
+    [[ -f "$WV_CONFIG_DEFAULT" ]] && { echo "$WV_CONFIG_DEFAULT"; return; }
+    echo "${CONFIGS[0]}"
+}
+
+# Configs whose tunnel is up (normally at most one).
+active_configs() {
+    local f
+    for f in "${CONFIGS[@]}"; do systemctl is-active -q "$(unit_of "$f")" && echo "$f"; done
+}
+
+notify() {   # on|off summary body; uses the loaded config's icons
+    notify-send -a "VPN $VPN_LABEL" -i "$( [[ $1 == on ]] && echo "$WV_ICON_ON" || echo "$WV_ICON_OFF")" \
+        "$2" "$3" 2>/dev/null || echo "$2: $3"
+}
 
 egress_ip() {   # public IP as seen from outside; retries while the tunnel settles
     local ip
@@ -31,22 +59,57 @@ egress_ip() {   # public IP as seen from outside; retries while the tunnel settl
     echo "$M_NOLINK"
 }
 
-on() {
-    systemctl start "$WV_UNIT" || { notify off "$TITLE: $M_ERROR" "$M_FAIL_START $WV_UNIT"; return 1; }
+stop_config() {   # config file
+    wv_load_config "$1" || return 1
+    systemctl stop "$WV_UNIT" || { notify on "VPN $VPN_LABEL: $M_ERROR" "$M_FAIL_STOP $WV_UNIT"; return 1; }
+}
+
+on() {   # [name]
+    local target f
+    if [[ -n "${1:-}" ]]; then
+        target=$(wv_resolve_server "$1") || {
+            echo "unknown server $1 (known: $(for f in "${CONFIGS[@]}"; do printf '%s ' "$(wv_config_id "$f")"; done))" >&2
+            exit 2
+        }
+    else
+        target=$(selected_config)
+    fi
+    for f in $(active_configs); do [[ "$f" == "$target" ]] || stop_config "$f" || return 1; done
+    wv_load_config "$target" || return 1
+    mkdir -p "$(dirname "$WV_SELECTED")" && echo "$WV_ID" > "$WV_SELECTED"
+    local title="VPN $VPN_LABEL"
+    systemctl start "$WV_UNIT" || { notify off "$title: $M_ERROR" "$M_FAIL_START $WV_UNIT"; return 1; }
     local ip; ip=$(egress_ip)
-    if [[ -z "$EXPECT_IP" || "$ip" == "$EXPECT_IP" ]]; then notify on "$TITLE $M_ON" "$M_IP $ip"
-    else notify off "$TITLE $M_PROBLEM" "$M_IP: $ip ($M_EXPECTED $EXPECT_IP)"; return 1; fi
+    if [[ -z "$EXPECT_IP" || "$ip" == "$EXPECT_IP" ]]; then notify on "$title $M_ON" "$M_IP $ip"
+    else notify off "$title $M_PROBLEM" "$M_IP: $ip ($M_EXPECTED $EXPECT_IP)"; return 1; fi
 }
 
 off() {
-    systemctl stop "$WV_UNIT" || { notify on "$TITLE: $M_ERROR" "$M_FAIL_STOP $WV_UNIT"; return 1; }
-    notify off "$TITLE $M_OFF" "$M_IP $(egress_ip)"
+    local f stopped=""
+    for f in $(active_configs); do stop_config "$f" || return 1; stopped="$f"; done
+    [[ -n "$stopped" ]] || wv_load_config "$(selected_config)"
+    notify off "VPN $VPN_LABEL $M_OFF" "$M_IP $(egress_ip)"
+}
+
+list() {
+    local f sel mark
+    sel=$(selected_config)
+    for f in "${CONFIGS[@]}"; do
+        wv_load_config "$f" || continue
+        mark=" "; [[ "$f" == "$sel" ]] && mark="*"
+        printf '%s %s\t%s\t%s\t%s\n' "$mark" "$WV_ID" "$VPN_LABEL" "$WV_UNIT" "$(systemctl is-active "$WV_UNIT")"
+    done
 }
 
 case "${1:-toggle}" in
-    on) on ;;
+    on) on "${2:-}" ;;
     off) off ;;
-    toggle) if systemctl is-active -q "$WV_UNIT"; then off; else on; fi ;;
-    status) echo "$WV_UNIT: $(systemctl is-active "$WV_UNIT")"; echo "egress: $(egress_ip)" ;;
-    *) echo "usage: vpn-switch [on|off|toggle|status]" >&2; exit 2 ;;
+    toggle) if [[ -n "$(active_configs)" ]]; then off; else on; fi ;;
+    status)
+        f=$(active_configs | head -n1)
+        if [[ -n "$f" ]]; then wv_load_config "$f"; echo "VPN $VPN_LABEL ($WV_UNIT): active"
+        else echo "VPN: off"; fi
+        echo "egress: $(egress_ip)" ;;
+    list) list ;;
+    *) echo "usage: vpn-switch on [NAME] | off | toggle | status | list" >&2; exit 2 ;;
 esac

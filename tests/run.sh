@@ -131,5 +131,6 @@ for f in bin/vpn-switch bin/vpn-route install.sh uninstall.sh; do
     bash -n "$f" 2>/dev/null && r=ok || r=bad; check "syntax: $f" ok "$r"
 done
 python3 -m py_compile bin/vpn-tray 2>/dev/null && r=ok || r=bad; check "syntax: bin/vpn-tray" ok "$r"
+python3 -B tests/tray_test.py > /dev/null 2>&1 && r=ok || r=bad; check "tray: tests/tray_test.py" ok "$r"
 
 echo; [[ $fails -eq 0 ]] && echo "all passed" || { echo "$fails failed"; exit 1; }

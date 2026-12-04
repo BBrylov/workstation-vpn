@@ -48,6 +48,7 @@ if sudo test -e "$conf"; then
     sudo rm -f "$conf"
 fi
 sudo rm -f "$rule"
+sudo rm -rf "$(dirname "$WV_ROUTE_HELPER")"
 rm -f "$WV_BIN_DIR/vpn-switch" "$WV_BIN_DIR/vpn-tray" "$WV_AUTOSTART"
 rm -rf "$WV_DATA_DIR"
 say "removed (config kept: $WV_CONFIG_FILE)"

@@ -7,6 +7,8 @@ WV_BIN_DIR="$HOME/.local/bin"
 WV_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/vpn-tray.desktop"
 WV_AWG_DIR=/etc/amnezia/amneziawg
 WV_POLKIT_RULE=/etc/polkit-1/rules.d/50-workstation-vpn.rules   # one tunnel per machine
+WV_ROUTE_HELPER=/usr/local/lib/workstation-vpn/vpn-route         # root-owned: awg-quick runs it as root
+WV_ROUTE_MARK='# workstation-vpn routing'
 # Obfuscation parameters copied from the server interface (AmneziaWG 1.x and 2.x names).
 WV_OBF_REGEX='^(Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]|J[1-3]|Itime)[[:space:]]*='
 
@@ -25,6 +27,7 @@ wv_load_config() {
     KEEPALIVE="${KEEPALIVE:-25}"
     CLIENT_NAME="${CLIENT_NAME:-$(uname -n)}"
     EXPECT_IP="${EXPECT_IP:-}"
+    ROUTE_METRIC="${ROUTE_METRIC:-}"
     SSH_KEY="${SSH_KEY:-}"
     WV_UNIT="awg-quick@${VPN_NAME}.service"
     WV_CONFIG_FILE="$file"
@@ -63,6 +66,14 @@ wv_info_lines() { sed -n "s/^$1 //p"; }
 wv_render_client_conf() {
     printf '[Interface]\n# workstation-vpn client "%s"\nPrivateKey = %s\nAddress = %s/32\n%s\n\n' "$1" "$2" "$3" "$8"
     printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = %s\n' "$4" "$5" "$6" "$7"
+}
+
+# Lines for the [Interface] section of an existing client config: default route in the main table.
+# Args: interface-less metric and endpoint host (the interface is %i for awg-quick).
+wv_render_route_block() {
+    printf '%s (metric %s): default route in the main table, endpoint pinned to the physical gateway\n' "$WV_ROUTE_MARK" "$1"
+    printf 'Table = off\nPostUp = %s up %%i %s %s\nPostDown = %s down %%i %s %s\n' \
+        "$WV_ROUTE_HELPER" "$2" "$1" "$WV_ROUTE_HELPER" "$2" "$1"
 }
 
 # Render the polkit rule: <user> may start/stop/restart <unit> without a password, nothing else.

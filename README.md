@@ -40,6 +40,13 @@ Routing is plain `awg-quick`: with `AllowedIPs = 0.0.0.0/0` it adds a fwmark rul
 `suppress_prefixlength 0`, so more specific routes in the main table (your LAN, any bypass routes)
 still go direct. DNS is not touched (the config has no `DNS =` line).
 
+**Default route in the main table.** By default the default route stays untouched and awg-quick's policy
+routing overrides it. Set `ROUTE_METRIC=40` in `site.env` (lower than any other default, e.g. an OpenVPN `tun0`
+at 50) and re-run `./install.sh`: the client config gets `Table = off` plus a root-owned hook
+(`/usr/local/lib/workstation-vpn/vpn-route`) that adds `default dev <if> metric 40` and pins the server
+endpoint to the physical gateway (no loop, and the tunnel does not ride inside another VPN). More specific
+routes (LAN, bypass lists) still win. Restart the tunnel to apply.
+
 The tunnel is **not** enabled at boot; it is switched from the tray. To make it permanent:
 `sudo systemctl enable awg-quick@<VPN_NAME>`.
 

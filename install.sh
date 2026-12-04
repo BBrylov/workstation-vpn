@@ -78,6 +78,26 @@ conf_exists() {   # dry-run never prompts for a password: unreadable counts as a
     if [[ $dry_run -eq 1 ]]; then sudo -n test -e "$conf" 2>/dev/null; else sudo test -e "$conf"; fi
 }
 
+# ROUTE_METRIC set: the tunnel gets a real default route in the main table instead of awg-quick's
+# policy routing. Patches the existing client config (idempotent) and installs the root-owned hook.
+install_routing() {
+    [[ -n "$ROUTE_METRIC" ]] || return 0
+    [[ "$ROUTE_METRIC" =~ ^[0-9]+$ ]] || { echo "ROUTE_METRIC must be a number" >&2; exit 1; }
+    local host="${SERVER_ENDPOINT%:*}"
+    wv_valid_name "$host" || { echo "cannot use endpoint host '$host' in a hook" >&2; exit 1; }
+    if [[ $dry_run -eq 1 ]]; then say "would route the default via $VPN_NAME (metric $ROUTE_METRIC), endpoint $host pinned"; return; fi
+    sudo install -D -m 755 -o root -g root bin/vpn-route "$WV_ROUTE_HELPER"
+    if sudo grep -qF "$WV_ROUTE_MARK" "$conf"; then
+        say "$conf already has the routing block (edit or remove it by hand to change the metric)"
+        return
+    fi
+    wv_render_route_block "$ROUTE_METRIC" "$host" > "$tmp/route.block"
+    sudo cat "$conf" | sed "/^\[Interface\]\$/r $tmp/route.block" > "$tmp/patched.conf"
+    sudo cp -a "$conf" "$conf.bak-$(date +%Y%m%d-%H%M%S)"
+    sudo install -m 600 -o root -g root "$tmp/patched.conf" "$conf"
+    say "routing: default via $VPN_NAME (metric $ROUTE_METRIC); restart the tunnel to apply"
+}
+
 install_tunnel() {
     if conf_exists; then
         say "$conf exists: keeping its key and server peer"
@@ -106,6 +126,7 @@ install_tunnel() {
                 || { sudo rm -f "$conf"; echo "server refused the peer; $conf removed" >&2; exit 1; }
         fi
     fi
+    install_routing
     local rendered; rendered=$(wv_render_polkit "$USER" "$WV_UNIT")
     if [[ $dry_run -eq 1 ]]; then say "would install $rule:"; echo "$rendered"; return; fi
     printf '%s\n' "$rendered" | sudo install -m 644 -o root -g root /dev/stdin "$rule"

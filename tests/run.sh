@@ -35,6 +35,26 @@ rule=$(wv_render_polkit alice awg-quick@awgvpn.service)
 check "polkit: user" "1" "$(grep -c 'subject.user == "alice"' <<<"$rule")"
 check "polkit: unit" "1" "$(grep -c 'action.lookup("unit") == "awg-quick@awgvpn.service"' <<<"$rule")"
 
+# --- routing block for an existing client config
+check "route block" $'# workstation-vpn routing (metric 40): default route in the main table, endpoint pinned to the physical gateway\nTable = off\nPostUp = /usr/local/lib/workstation-vpn/vpn-route up %i 203.0.113.10 40\nPostDown = /usr/local/lib/workstation-vpn/vpn-route down %i 203.0.113.10 40' \
+    "$(wv_render_route_block 40 203.0.113.10)"
+
+# --- vpn-route: physical gateway detection (ip mocked)
+mock=$(mktemp -d)
+cat > "$mock/ip" <<'MOCK'
+#!/usr/bin/env bash
+if [[ "$*" == "-4 route show default" ]]; then
+    echo "default dev awg186 scope link metric 40"
+    echo "default via 10.8.0.1 dev tun0 proto static metric 50"
+    echo "default via 192.168.1.1 dev eth0 proto dhcp metric 100"
+else echo "ip $*" >> "$MOCK_LOG"; fi
+MOCK
+chmod +x "$mock/ip"
+MOCK_LOG="$mock/log" PATH="$mock:$PATH" bin/vpn-route up awg186 203.0.113.10 40
+check "vpn-route up: endpoint via physical gw" "ip route replace 203.0.113.10/32 via 192.168.1.1 dev eth0" "$(sed -n 1p "$mock/log")"
+check "vpn-route up: default via tunnel" "ip route replace default dev awg186 metric 40" "$(sed -n 2p "$mock/log")"
+rm -rf "$mock"
+
 # --- icon label font size shrinks with label length
 check "icon: 3 chars" "6.6" "$(wv_icon_font_size 186)"
 check "icon: 4 chars" "5.2" "$(wv_icon_font_size VPN1)"
@@ -45,7 +65,7 @@ wv_valid_name "pc-1.home_2" && r=ok || r=bad; check "name: valid" ok "$r"
 wv_valid_name 'pc; rm -rf /' && r=ok || r=bad; check "name: invalid" bad "$r"
 
 # --- syntax of the shipped programs
-for f in bin/vpn-switch install.sh uninstall.sh; do
+for f in bin/vpn-switch bin/vpn-route install.sh uninstall.sh; do
     bash -n "$f" 2>/dev/null && r=ok || r=bad; check "syntax: $f" ok "$r"
 done
 python3 -m py_compile bin/vpn-tray 2>/dev/null && r=ok || r=bad; check "syntax: bin/vpn-tray" ok "$r"

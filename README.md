@@ -1,17 +1,20 @@
 # workstation-vpn
 
 A one-click AmneziaWG client for a Linux desktop: a tray icon that shows whether the tunnel is up
-and toggles it, without `sudo` after the one-time setup. The installer registers the machine as a
+and toggles it, without `sudo` after the one-time setup. Several servers can be configured; the tray
+menu picks one, and only one tunnel is up at a time. The installer registers the machine as a
 peer on your own AmneziaWG server over SSH, so adding another computer is a single command.
 
 - **Tray icon** (StatusNotifierItem / AppIndicator): green shield = tunnel up, grey outline = down.
   It polls the real unit state every 3 s, so it stays right when the tunnel is switched from a
   terminal or drops on its own. Click → menu with the state and *Turn on / Turn off*;
   middle click toggles.
-- **`vpn-switch on|off|toggle|status`** — the same from a terminal; after switching it checks the
-  public IP and shows a desktop notification.
+- **Several servers**: each is `~/.config/workstation-vpn/<id>.env` (`site.env` = id `site`). The menu lists
+  them (● = active or last chosen); picking one stops the current tunnel and starts that one.
+- **`vpn-switch on [NAME]|off|toggle|status|list`** — the same from a terminal (NAME = id or label);
+  after switching it checks the public IP and shows a desktop notification.
 - **No sudo for switching**: a polkit rule allows *your user* to `start`/`stop`/`restart`
-  *only* `awg-quick@<VPN_NAME>.service`. Nothing else is granted.
+  *only* the `awg-quick@<VPN_NAME>.service` units of the configured servers. Nothing else is granted.
 - Other VPNs (e.g. NetworkManager OpenVPN) are left alone. With both up, the AmneziaWG tunnel wins
   (awg-quick policy routing).
 
@@ -72,6 +75,12 @@ $EDITOR ~/.config/workstation-vpn/site.env
 ./install.sh --dry-run     # reads the server, prints the config it would install; changes nothing
 ./install.sh               # asks for sudo once
 ```
+
+Another server: put its `<id>.env` next to `site.env` and run `./install.sh --config <id>`.
+A server that manages its clients with [awg-users](https://github.com/BBrylov/awg-users) gets
+`SERVER_TOOL=awg-users`: the installer runs `awg-users add CLIENT_NAME` there and installs the config it makes
+(without its `DNS` line, `AllowedIPs` from `ALLOWED_IPS`), and never edits the server config itself.
+`./uninstall.sh --config <id>` removes one server; the shared parts go with the last one.
 
 `~/.local/bin` must be in your `PATH` for `vpn-switch` in a terminal (fish: `fish_add_path ~/.local/bin`).
 

@@ -33,7 +33,33 @@ check "render: client conf" "$expected" \
 # --- polkit rule rendering
 rule=$(wv_render_polkit alice awg-quick@awgvpn.service)
 check "polkit: user" "1" "$(grep -c 'subject.user == "alice"' <<<"$rule")"
-check "polkit: unit" "1" "$(grep -c 'action.lookup("unit") == "awg-quick@awgvpn.service"' <<<"$rule")"
+check "polkit: unit" "1" "$(grep -c '\["awg-quick@awgvpn.service"\].indexOf(action.lookup("unit")) >= 0' <<<"$rule")"
+
+# --- config names: empty = site.env, bare id = <dir>/<id>.env, otherwise a path
+check "config path: default" "$WV_CONFIG_DIR/site.env" "$(wv_config_path '')"
+check "config path: id" "$WV_CONFIG_DIR/157.env" "$(wv_config_path 157)"
+check "config path: file" "/x/y.env" "$(wv_config_path /x/y.env)"
+check "config id" "157" "$(wv_config_id /x/157.env)"
+
+# --- server list: sorted *.env of the config dir; resolve by id or label
+cfgdir=$(mktemp -d)
+printf 'SERVER_SSH=a\nSERVER_ENDPOINT=1.1.1.1:1\nVPN_NAME=awg186\nVPN_LABEL=186\n' > "$cfgdir/site.env"
+printf 'SERVER_SSH=b\nSERVER_ENDPOINT=2.2.2.2:1\nVPN_NAME=awg157\nVPN_LABEL=157\n' > "$cfgdir/157.env"
+touch "$cfgdir/old.env.removed"
+check "list configs" "$cfgdir/157.env $cfgdir/site.env" "$(WV_CONFIG_DIR=$cfgdir wv_list_configs | tr '\n' ' ' | sed 's/ $//')"
+check "resolve: by label" "$cfgdir/site.env" "$(WV_CONFIG_DIR=$cfgdir wv_resolve_server 186)"
+check "resolve: by id" "$cfgdir/157.env" "$(WV_CONFIG_DIR=$cfgdir wv_resolve_server 157)"
+check "resolve: unknown" "" "$(WV_CONFIG_DIR=$cfgdir wv_resolve_server nope 2>/dev/null)"
+rm -rf "$cfgdir"
+
+# --- awg-users client config -> awg-quick config here
+users_conf=$'[Interface]\nPrivateKey = PRIV\nAddress = 10.8.5.3/32, fd00::3/128\nDNS = 1.1.1.1, 1.0.0.1\nJc = 6\nH1 = 123\n\n[Peer]\nPublicKey = SPUB\nEndpoint = 157.0.0.1:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25'
+check "adapt users conf" $'[Interface]\n# workstation-vpn client "pc1" (awg-users)\nPrivateKey = PRIV\nAddress = 10.8.5.3/32, fd00::3/128\nJc = 6\nH1 = 123\n\n[Peer]\nPublicKey = SPUB\nEndpoint = 157.0.0.1:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25' \
+    "$(wv_adapt_users_conf pc1 0.0.0.0/0 <<<"$users_conf")"
+
+# --- polkit rule for several units
+rule=$(wv_render_polkit alice awg-quick@awg186.service awg-quick@awg157.service)
+check "polkit: units list" "1" "$(grep -c '\["awg-quick@awg186.service", "awg-quick@awg157.service"\].indexOf(action.lookup("unit")) >= 0' <<<"$rule")"
 
 # --- routing block for an existing client config
 check "route block" $'# workstation-vpn routing (metric 40): default route in the main table, endpoint pinned to the physical gateway\nTable = off\nPostUp = /usr/local/lib/workstation-vpn/vpn-route up %i 203.0.113.10 40\nPostDown = /usr/local/lib/workstation-vpn/vpn-route down %i 203.0.113.10 40' \

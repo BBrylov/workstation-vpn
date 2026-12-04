@@ -1,26 +1,58 @@
 # Shared helpers for workstation-vpn. Pure functions (no I/O besides stdin/stdout) unless noted.
 # shellcheck shell=bash
 
-WV_CONFIG_DEFAULT="${XDG_CONFIG_HOME:-$HOME/.config}/workstation-vpn/site.env"
+WV_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/workstation-vpn"   # one <id>.env per server
+WV_CONFIG_DEFAULT="$WV_CONFIG_DIR/site.env"
 WV_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/workstation-vpn"
 WV_BIN_DIR="$HOME/.local/bin"
 WV_AUTOSTART="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/vpn-tray.desktop"
 WV_AWG_DIR=/etc/amnezia/amneziawg
-WV_POLKIT_RULE=/etc/polkit-1/rules.d/50-workstation-vpn.rules   # one tunnel per machine
+WV_POLKIT_RULE=/etc/polkit-1/rules.d/50-workstation-vpn.rules   # covers the units of all servers
+WV_SELECTED="$WV_DATA_DIR/selected"                              # id of the last chosen server
 WV_ROUTE_HELPER=/usr/local/lib/workstation-vpn/vpn-route         # root-owned: awg-quick runs it as root
 WV_ROUTE_MARK='# workstation-vpn routing'
 # Obfuscation parameters copied from the server interface (AmneziaWG 1.x and 2.x names).
 WV_OBF_REGEX='^(Jc|Jmin|Jmax|S[1-4]|H[1-4]|I[1-5]|J[1-3]|Itime)[[:space:]]*='
 
-# Load site config (I/O). Sets defaults for optional keys.
+# Config argument -> file: empty = default site.env, a bare id = <config dir>/<id>.env, else a path.
+wv_config_path() {
+    if [[ -z "$1" ]]; then echo "$WV_CONFIG_DIR/site.env"
+    elif [[ "$1" != */* && "$1" != *.env ]]; then echo "$WV_CONFIG_DIR/$1.env"
+    else echo "$1"; fi
+}
+
+# Config file -> server id (file name without .env).
+wv_config_id() { local b="${1##*/}"; echo "${b%.env}"; }
+
+# All server configs, sorted (I/O).
+wv_list_configs() {
+    local f
+    for f in "$WV_CONFIG_DIR"/*.env; do [[ -f "$f" ]] && echo "$f"; done
+}
+
+# Server name (id or VPN_LABEL) -> config file; nothing and status 1 when unknown (I/O).
+wv_resolve_server() {
+    local f label
+    for f in $(wv_list_configs); do
+        [[ "$(wv_config_id "$f")" == "$1" ]] && { echo "$f"; return 0; }
+    done
+    for f in $(wv_list_configs); do
+        label=$(sed -n 's/^VPN_LABEL=//p' "$f" | tail -n1 | tr -d "\"'")
+        [[ -n "$label" && "$label" == "$1" ]] && { echo "$f"; return 0; }
+    done
+    return 1
+}
+
+# Load site config (I/O). Sets defaults for optional keys and per-server names.
 wv_load_config() {
-    local file="${1:-$WV_CONFIG_DEFAULT}"
+    local file; file=$(wv_config_path "${1:-}")
     [[ -f "$file" ]] || { echo "config not found: $file (copy site.example.env there)" >&2; return 1; }
     # shellcheck disable=SC1090
     . "$file"
     : "${SERVER_SSH:?SERVER_SSH is required in $file}"
     : "${SERVER_ENDPOINT:?SERVER_ENDPOINT is required in $file}"
     SERVER_IF="${SERVER_IF:-awg0}"
+    SERVER_TOOL="${SERVER_TOOL:-}"
     VPN_NAME="${VPN_NAME:-awgvpn}"
     VPN_LABEL="${VPN_LABEL:-VPN}"
     ALLOWED_IPS="${ALLOWED_IPS:-0.0.0.0/0}"
@@ -31,6 +63,9 @@ wv_load_config() {
     SSH_KEY="${SSH_KEY:-}"
     WV_UNIT="awg-quick@${VPN_NAME}.service"
     WV_CONFIG_FILE="$file"
+    WV_ID=$(wv_config_id "$file")
+    WV_ICON_ON="$WV_DATA_DIR/icons/${VPN_NAME}-on.svg"
+    WV_ICON_OFF="$WV_DATA_DIR/icons/${VPN_NAME}-off.svg"
 }
 
 # Peer comment / unit name go into remote commands and config files: keep them boring.
@@ -68,6 +103,17 @@ wv_render_client_conf() {
     printf '[Peer]\nPublicKey = %s\nEndpoint = %s\nAllowedIPs = %s\nPersistentKeepalive = %s\n' "$4" "$5" "$6" "$7"
 }
 
+# stdin: a client config made by the server's awg-users. stdout: the config for awg-quick here:
+# no DNS line (DNS is not touched), AllowedIPs replaced, a workstation-vpn marker comment.
+# Args: client_name allowed_ips
+wv_adapt_users_conf() {
+    awk -v name="$1" -v allowed="$2" '
+        /^\[Interface\]$/ { print; printf "# workstation-vpn client \"%s\" (awg-users)\n", name; next }
+        /^DNS[[:space:]]*=/ { next }
+        /^AllowedIPs[[:space:]]*=/ { print "AllowedIPs = " allowed; next }
+        { print }'
+}
+
 # Lines for the [Interface] section of an existing client config: default route in the main table.
 # Args: interface-less metric and endpoint host (the interface is %i for awg-quick).
 wv_render_route_block() {
@@ -76,15 +122,18 @@ wv_render_route_block() {
         "$WV_ROUTE_HELPER" "$2" "$1" "$WV_ROUTE_HELPER" "$2" "$1"
 }
 
-# Render the polkit rule: <user> may start/stop/restart <unit> without a password, nothing else.
+# Render the polkit rule: <user> may start/stop/restart the <unit>s without a password, nothing else.
+# Args: user unit...
 wv_render_polkit() {
+    local user="$1" units="" u; shift
+    for u in "$@"; do units+="${units:+, }\"$u\""; done
     cat <<EOF
-// workstation-vpn: let $1 switch the VPN tunnel without a password.
+// workstation-vpn: let $user switch the VPN tunnels without a password.
 polkit.addRule(function(action, subject) {
     if (action.id == "org.freedesktop.systemd1.manage-units" &&
-        action.lookup("unit") == "$2" &&
+        [$units].indexOf(action.lookup("unit")) >= 0 &&
         ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0 &&
-        subject.user == "$1") {
+        subject.user == "$user") {
         return polkit.Result.YES;
     }
 });

@@ -74,11 +74,21 @@ on() {   # [name]
     else
         target=$(selected_config)
     fi
-    for f in $(active_configs); do [[ "$f" == "$target" ]] || stop_config "$f" || return 1; done
+    local previous=""
+    for f in $(active_configs); do
+        [[ "$f" == "$target" ]] && continue
+        stop_config "$f" || return 1
+        previous="$f"
+    done
     wv_load_config "$target" || return 1
-    mkdir -p "$(dirname "$WV_SELECTED")" && echo "$WV_ID" > "$WV_SELECTED"
     local title="VPN $VPN_LABEL"
-    systemctl start "$WV_UNIT" || { notify off "$title: $M_ERROR" "$M_FAIL_START $WV_UNIT"; return 1; }
+    if ! systemctl start "$WV_UNIT"; then
+        notify off "$title: $M_ERROR" "$M_FAIL_START $WV_UNIT"
+        # never leave the machine without the tunnel it had: bring the previous server back
+        [[ -n "$previous" ]] && { wv_load_config "$previous"; systemctl start "$WV_UNIT"; }
+        return 1
+    fi
+    mkdir -p "$(dirname "$WV_SELECTED")" && echo "$WV_ID" > "$WV_SELECTED"
     local ip; ip=$(egress_ip)
     if [[ -z "$EXPECT_IP" || "$ip" == "$EXPECT_IP" ]]; then notify on "$title $M_ON" "$M_IP $ip"
     else notify off "$title $M_PROBLEM" "$M_IP: $ip ($M_EXPECTED $EXPECT_IP)"; return 1; fi

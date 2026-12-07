@@ -91,7 +91,7 @@ cat > "$sw/bin/systemctl" <<'MOCK'
 st="$SW_STATE"; unit="${@: -1}"
 case "$1" in
     is-active) [[ -e "$st/$unit" ]] && { [[ "$2" == -q ]] || echo active; exit 0; } || { [[ "$2" == -q ]] || echo inactive; exit 3; } ;;
-    start) echo "start $unit" >> "$st/log"; touch "$st/$unit" ;;
+    start) echo "start $unit" >> "$st/log"; [[ -e "$st/fail-$unit" ]] && exit 1; touch "$st/$unit" ;;
     stop) echo "stop $unit" >> "$st/log"; rm -f "$st/$unit" ;;
 esac
 MOCK
@@ -115,6 +115,11 @@ check "switch: no selection -> site" "start awg-quick@awg186.service" "$(cat "$s
 echo gone > "$sw/data/workstation-vpn/selected"; vsw off >/dev/null; : > "$sw/state/log"; vsw on >/dev/null
 check "switch: stale selection -> site" "start awg-quick@awg186.service" "$(cat "$sw/state/log")"
 check "switch: list" $'  157\t157\tawg-quick@awg157.service\tinactive\n* site\t186\tawg-quick@awg186.service\tactive' "$(vsw list)"
+vsw off >/dev/null; echo site > "$sw/data/workstation-vpn/selected"; vsw on >/dev/null; : > "$sw/state/log"
+touch "$sw/state/fail-awg-quick@awg157.service"
+vsw on 157 >/dev/null 2>&1; check "switch: failed start exits 1" "1" "$?"
+check "switch: failed start brings the previous one back" $'stop awg-quick@awg186.service\nstart awg-quick@awg157.service\nstart awg-quick@awg186.service' "$(cat "$sw/state/log")"
+check "switch: failed start keeps the previous selection" "site" "$(cat "$sw/data/workstation-vpn/selected")"
 rm -rf "$sw"
 
 # --- icon label font size shrinks with label length

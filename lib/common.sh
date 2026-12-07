@@ -37,7 +37,7 @@ wv_resolve_server() {
         [[ "$(wv_config_id "$f")" == "$1" ]] && { echo "$f"; return 0; }
     done
     for f in $(wv_list_configs); do
-        label=$(sed -n 's/^VPN_LABEL=//p' "$f" | tail -n1 | tr -d "\"'")
+        label=$( VPN_LABEL=""; . "$f" >/dev/null 2>&1; echo "$VPN_LABEL" )
         [[ -n "$label" && "$label" == "$1" ]] && { echo "$f"; return 0; }
     done
     return 1

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# awg-quick hook for "Table = off" tunnels (ROUTE_METRIC in site.env): the tunnel gets a real default
+# route in the main table, and the server endpoint is pinned to the physical gateway so the
+# tunnel's own packets never loop into it. Runs as root, installed root-owned by install.sh.
+# Usage: vpn-route up|down <interface> <endpoint-host> <metric>
+set -euo pipefail
+
+action="${1:?}" dev="${2:?}" host="${3:?}" metric="${4:?}"
+
+# First default route with a next hop that is not a VPN device (tun*, awg*, wg*, or ourselves).
+physical_gateway() {
+    ip -4 route show default | awk -v self="$dev" '
+        / via / {
+            gw = ""; d = ""
+            for (i = 1; i < NF; i++) { if ($i == "via") gw = $(i + 1); if ($i == "dev") d = $(i + 1) }
+            if (gw != "" && d != self && d !~ /^(tun|awg|wg)/) { print gw, d; exit }
+        }'
+}
+
+endpoint_ip() {
+    if [[ "$host" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "$host"
+    else getent ahostsv4 "$host" | awk 'NR == 1 { print $1 }'; fi
+}
+
+case "$action" in
+    up)
+        ip_addr=$(endpoint_ip)
+        [[ -n "$ip_addr" ]] || { echo "vpn-route: cannot resolve $host" >&2; exit 1; }
+        read -r gw phys < <(physical_gateway) || true
+        [[ -n "${gw:-}" ]] || { echo "vpn-route: no physical default gateway" >&2; exit 1; }
+        ip route replace "$ip_addr/32" via "$gw" dev "$phys"
+        ip route replace default dev "$dev" metric "$metric"
+        ;;
+    down)
+        ip_addr=$(endpoint_ip || true)
+        ip route del default dev "$dev" metric "$metric" 2>/dev/null || true
+        [[ -n "$ip_addr" ]] && ip route del "$ip_addr/32" 2>/dev/null || true
+        ;;
+    *) echo "usage: vpn-route up|down <interface> <endpoint-host> <metric>" >&2; exit 2 ;;
+esac

@@ -15,8 +15,8 @@ peer on your own AmneziaWG server over SSH, so adding another computer is a sing
   after switching it checks the public IP and shows a desktop notification.
 - **No sudo for switching**: a polkit rule allows *your user* to `start`/`stop`/`restart`
   *only* the `awg-quick@<VPN_NAME>.service` units of the configured servers. Nothing else is granted.
-- Other VPNs (e.g. NetworkManager OpenVPN) are left alone. With both up, the AmneziaWG tunnel wins
-  (awg-quick policy routing).
+- Other VPNs (e.g. NetworkManager OpenVPN) are left alone. With another VPN up, the AmneziaWG tunnel wins
+  (awg-quick policy routing, or the lower `ROUTE_METRIC`).
 
 UI strings are Russian when `LANG=ru*`, English otherwise.
 
@@ -76,11 +76,7 @@ $EDITOR ~/.config/workstation-vpn/site.env
 ./install.sh               # asks for sudo once
 ```
 
-Another server: put its `<id>.env` next to `site.env` and run `./install.sh --config <id>`.
-A server that manages its clients with [awg-users](https://github.com/BBrylov/awg-users) gets
-`SERVER_TOOL=awg-users`: the installer runs `awg-users add CLIENT_NAME` there and installs the config it makes
-(without its `DNS` line, `AllowedIPs` from `ALLOWED_IPS`), and never edits the server config itself.
-`./uninstall.sh --config <id>` removes one server; the shared parts go with the last one.
+Several servers on one computer: see [Several servers](#several-servers).
 
 `~/.local/bin` must be in your `PATH` for `vpn-switch` in a terminal (fish: `fish_add_path ~/.local/bin`).
 
@@ -91,11 +87,70 @@ machines: two clients with one key knock each other off the server.
 Re-running is safe: an existing tunnel config keeps its key and server peer; only the polkit rule
 and the user files are refreshed. `./install.sh --user-only` refreshes just the user files (no sudo).
 
+## Several servers
+
+One computer can know any number of servers, but only one tunnel is up at a time.
+
+**One file per server** in `~/.config/workstation-vpn/`: the file name without `.env` is the server *id*
+(`site.env` = id `site`, `157.env` = id `157`). Each has its own `VPN_NAME` (tunnel/interface, must differ),
+`VPN_LABEL` (text on the tray icon, up to 4 characters; also usable as a name) and `CLIENT_NAME` (login on that server).
+
+```bash
+# ~/.config/workstation-vpn/157.env   (chmod 600)
+SERVER_SSH=root@203.0.113.20
+SSH_KEY=~/.ssh/id_ed25519
+SERVER_TOOL=awg-users              # the server manages clients with awg-users (see below); omit otherwise
+SERVER_ENDPOINT=203.0.113.20:51820
+VPN_NAME=awg157                    # unique per server
+VPN_LABEL=157
+EXPECT_IP=198.51.100.7             # public IP expected through this server (checked after switching on)
+CLIENT_NAME=mypc157                # login name on the server: one device = one login
+ROUTE_METRIC=40
+```
+
+**Add a server:** write its `<id>.env`, check with `./install.sh --config <id> --dry-run`, then
+`./install.sh --config <id>` (sudo once). The polkit rule is rewritten for the units of all servers, the tray
+gets the new item. Existing servers are not touched.
+
+**Switch:** tray menu (● = active or last chosen, ○ = other; click an item to connect to it), or:
+
+```bash
+vpn-switch list            # id, label, unit, state; * = last chosen
+vpn-switch on 157          # connect to 157 (id or label); any other server is stopped first
+vpn-switch on              # connect to the last chosen server (the first run: site)
+vpn-switch off             # stop whichever is up
+vpn-switch toggle          # off if one is up, otherwise on (last chosen); middle click on the tray icon
+vpn-switch status          # active server and public IP
+```
+
+Switching never leaves two tunnels up. If the new server does not start, the previous one is brought back and the
+choice is not changed. The last chosen server is remembered in `~/.local/share/workstation-vpn/selected`.
+
+**Servers managed with [awg-users](https://github.com/BBrylov/awg-users)** (`SERVER_TOOL=awg-users`): such
+servers forbid `awg set` and hand edits of their config, so the installer runs `awg-users add CLIENT_NAME`
+over SSH and installs the config the server made (key generated on the server; its `DNS` line is dropped,
+`AllowedIPs` is taken from `ALLOWED_IPS`, the obfuscation parameters are kept). Re-running keeps the installed
+tunnel and does not call `awg-users` again. `./uninstall.sh --config <id>` runs `awg-users del`.
+
+**Remove one server:**
+
+```bash
+./uninstall.sh --config 157                # stops it, removes the login/peer on the server, its tunnel config and icons
+./uninstall.sh --config 157 --keep-peer    # same, but leaves the peer/login on the server (e.g. the server is gone)
+```
+
+The polkit rule is rewritten for the remaining servers; the shared parts (`vpn-switch`, tray, route hook) go away
+only with the last one. The config is kept as `<id>.env.removed`.
+
+**Another computer, several servers:** copy the `*.env` files, give each a new `CLIENT_NAME`, run
+`./install.sh --config <id>` for each. A login (key) belongs to one device only.
+
 ## Uninstall
 
 ```bash
-./uninstall.sh             # stops the tunnel, removes the peer from the server, local files and the rule
-./uninstall.sh --keep-peer # same, but leaves the peer on the server
+./uninstall.sh                 # the default server (site.env): stops it, removes its peer from the server, local files and the rule
+./uninstall.sh --config 157    # one of several servers (see "Several servers")
+./uninstall.sh --keep-peer     # leave the peer on the server
 ```
 
 ## Tests
@@ -104,5 +159,6 @@ and the user files are refreshed. `./install.sh --user-only` refreshes just the 
 tests/run.sh
 ```
 
-Plain bash, no dependencies: address picking, server-info parsing, config/polkit/icon rendering,
-name validation, syntax of the shipped scripts.
+Plain bash plus Python, no dependencies: address picking, server-info parsing, config/polkit/icon rendering,
+server list and name resolution, `vpn-switch` with mocked `systemctl`, tray server selection, name validation,
+syntax of the shipped scripts.
